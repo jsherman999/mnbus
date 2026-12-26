@@ -29,6 +29,7 @@
   <section id="sheet" class="sheet" data-state="half" aria-label="Trip planner">
     <div class="sheet-handle" id="sheet-handle" role="button" tabindex="0" aria-label="Resize panel"><span></span></div>
     <div class="sheet-scroll" id="sheet-scroll">
+      <button id="trip-summary" class="trip-summary" type="button" aria-expanded="false" aria-controls="trip-form"></button>
       <form id="trip-form" class="trip-form" autocomplete="off" onsubmit="return false">
         <div class="endpoints">
           <div class="ep-line" aria-hidden="true"></div>
@@ -58,6 +59,7 @@
       </form>
       <div id="suggest" class="suggest" hidden></div>
       <div id="results" class="results" aria-live="polite"></div>
+      <div id="stop-board" class="stop-board" hidden></div>
     </div>
   </section>
 

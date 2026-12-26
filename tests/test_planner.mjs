@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { Network } from '../js/network.js';
 import { Planner } from '../js/planner.js';
-import { formatClock, formatDuration, formatDistance, nowChicago, addDays, weekday } from '../js/util.js';
+import { applyTripUpdates } from '../js/realtime.js';
+import { formatClock, formatDuration, formatDistance, nowChicago, addDays, weekday, serviceDayStart } from '../js/util.js';
 
 const [mode = 'fixture', dir] = process.argv.slice(2);
 if (!dir) {
@@ -121,6 +122,70 @@ if (mode === 'fixture') {
     const { res } = run('without green line', q, { excludeRoutes: new Set([0]) });
     assert.ok(!res.itineraries.some((it) => it.legs.some((l) => l.routeLabel === 'Green')));
   }
+  // ---- live data
+  const ride = (it) => it.legs.find((l) => l.type === 'ride');
+  const at = (date, secs) => serviceDayStart(date) / 1000 + secs;
+  const live = (tripId, date, updates, rel = 0) => applyTripUpdates(net, net.compile(date), {
+    timestamp: 1, tripUpdates: [{ trip: { tripId, startDate: date, rel }, updates }],
+  });
+  const update = (stop, extra) => ({ stopId: String(net.stopId[stop]), arr: null, dep: null, rel: 0, ...extra });
+  const morning = { from: coffman, to: nicollet, date: monday, secs: hm(8), mode: 'depart' };
+  {
+    // Stops the live feed marks as skipped can't be used to get on or off, in either search direction
+    const l = ride(planner.plan(morning).itineraries[0]);
+    for (const [end, pt] of [['from', l.from], ['to', l.to]]) {
+      const timetable = live(l.tripId, monday, [update(pt.stop, { rel: 1 })]);
+      for (const q of [morning, { ...morning, mode: 'arrive', secs: hm(8, 40) }]) {
+        const { itineraries } = planner.plan({ ...q, timetable });
+        assert.ok(itineraries.length, 'other trips still found');
+        for (const it of itineraries) {
+          for (const x of it.legs) assert.ok(x.type !== 'ride' || x.tripId !== l.tripId || x[end].stop !== pt.stop, `skipped stop used (${end}, ${q.mode})`);
+        }
+      }
+    }
+  }
+  {
+    // A bus running early: the prediction wins over the timetable at earlier stops
+    const l = ride(planner.plan(morning).itineraries[0]);
+    const mid = Math.max(1, l.board + 1), pat = net.patterns[l.pattern], n = pat.stops.length, row = l.trip * n;
+    const sched = net.compile(monday).patterns[l.pattern].dep[row + mid];
+    const cp = live(l.tripId, monday, [update(pat.stops[mid], { arr: { time: at(monday, sched - 240), delay: null } })]).patterns[l.pattern];
+    assert.equal(cp.arr[row + mid], sched - 240, 'early prediction kept');
+    for (let i = 1; i < n; i++) assert.ok(cp.arr[row + i] >= cp.dep[row + i - 1] && cp.dep[row + i] >= cp.arr[row + i], 'times stay in order');
+  }
+  {
+    // "Arrive by" later today must not offer trips that have already left
+    const q = { ...morning, mode: 'arrive', secs: hm(9) };
+    const { itineraries } = planner.plan({ ...q, earliest: hm(8, 25) });
+    assert.ok(itineraries.length >= 1);
+    for (const it of itineraries) { checkItinerary(it, q); assert.ok(it.depart >= hm(8, 25), 'option already left'); }
+    const late = planner.plan({ ...q, earliest: hm(8, 59) });
+    assert.equal(late.itineraries.length, 0);
+    assert.ok(late.tooLate, 'explains why nothing was found');
+  }
+  {
+    // A chosen trip keeps its directions after its leave time, and follows live data
+    const it = planner.plan(morning).itineraries[0], l = ride(it);
+    const later = { ...morning, secs: it.depart + 90 };
+    assert.ok(!planner.plan(later).itineraries.some((x) => x.signature === it.signature), 'search no longer returns it');
+    const same = planner.retime(it, later);
+    assert.deepEqual([same.signature, same.depart, same.arrive, same.warning], [it.signature, it.depart, it.arrive, '']);
+    const delayed = live(l.tripId, monday, [update(l.from.stop, { dep: { delay: 300, time: null } })]);
+    const lateBus = planner.retime(it, { ...later, timetable: delayed });
+    assert.deepEqual([lateBus.depart, ride(lateBus).start, lateBus.arrive], [it.depart, l.start + 300, it.arrive + 300], 'delay shown, leave time kept');
+    // once on board, the boarding time is history and only the arrival moves
+    const riding = planner.retime(lateBus, { ...morning, secs: ride(lateBus).start + 60 });
+    assert.equal(ride(riding).start, l.start + 300);
+    assert.equal(planner.retime(it, { ...later, timetable: live(l.tripId, monday, [], 3) }).warning, 'cancelled');
+    assert.equal(planner.retime(it, { ...later, timetable: live(l.tripId, monday, [update(l.to.stop, { rel: 1 })]) }).warning, 'skipped');
+  }
+  {
+    // ...including across midnight, when "today" changes under it
+    const it = planner.plan({ from: dinkytown, to: downtownMarquette, date: monday, secs: hm(23, 58), mode: 'depart' }).itineraries[0];
+    const next = planner.retime(it, { from: dinkytown, to: downtownMarquette, date: '20260929', secs: it.depart - 86400 + 120, mode: 'depart' });
+    assert.deepEqual([next.date, next.depart, next.arrive], ['20260929', it.depart - 86400, it.arrive - 86400]);
+  }
+  console.log('live-data and chosen-trip tests passed');
   console.log('\nfixture tests passed');
 } else {
   // Smoke tests on the real feed: next weekday at 8:00 AM and a Saturday evening.

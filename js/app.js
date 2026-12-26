@@ -10,12 +10,15 @@ import { settings, saveSettings, savedPlaces, saveSavedPlaces, recentPlaces, add
 import * as R from './render.js';
 import {
   nowChicago, formatClock, formatDay, toEpochMs, haversine, escapeHtml as esc, splitDate, dateStr, DAY,
-  formatDuration, formatDistance,
+  formatDuration, formatDistance, serviceDayStart,
 } from './util.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => [...root.querySelectorAll(s)];
-const isDesktop = () => matchMedia('(min-width: 900px)').matches;
+// Side panel instead of a bottom sheet: desktops, and phones held sideways. Keep in step with app.css.
+const isDesktop = () => matchMedia('(min-width: 900px), (min-width: 600px) and (max-height: 500px)').matches;
+// Phones: the trip form folds to one line and stop boards open inside the panel. Keep in step with app.css.
+const isSmall = () => matchMedia('(max-width: 899px), (max-height: 500px)').matches;
 
 const CAMPUS_CENTER = [44.9752, -93.2340];
 const AREA_LABELS = [
@@ -51,9 +54,10 @@ const state = {
   from: null, to: null, mode: 'now',
   result: null, selected: null, seq: 0, rtCache: null, alerts: null,
   active: null, focusRoute: null, geocodeResults: null,
+  formOpen: false, stop: null, sheetBeforeStop: 'peek',
 };
 
-let map, tileLayer, routeLayer, stopLayer, itinLayer, vehLayer, labelLayer, focusLayer, placeLayer;
+let map, tileLayer, routeLayer, stopLayer, itinLayer, vehLayer, labelLayer, focusLayer, placeLayer, stopMark;
 let routeRenderer, stopRenderer;
 const routePolylines = new Map();
 const markers = { from: null, to: null, me: null };
@@ -119,7 +123,7 @@ function initMap() {
   map = L.map('map', { zoomControl: false, preferCanvas: true, tapTolerance: 20, zoomSnap: 0.5, maxZoom: 20 })
     .setView(CAMPUS_CENTER, 15);
   settings.mapStyle = setTiles(settings.mapStyle);
-  if (isDesktop()) L.control.zoom({ position: 'bottomright' }).addTo(map);
+  if (!isSmall()) L.control.zoom({ position: 'bottomright' }).addTo(map);
   routeRenderer = L.canvas({ padding: 0.5 });
   stopRenderer = L.canvas({ padding: 0.5, tolerance: 10 });
   routeLayer = L.layerGroup().addTo(map);
@@ -157,8 +161,9 @@ function fitVisible(bounds, maxZoom = 17) {
   if (!bounds || !bounds.isValid()) return;
   // use the sheet's target height: it may still be animating
   const opts = isDesktop()
-    ? { paddingTopLeft: [450, 80], paddingBottomRight: [40, 40] }
-    : { paddingTopLeft: [24, 70], paddingBottomRight: [24, sheetPx(sheetState) + 16] };
+    ? { paddingTopLeft: [Math.round($('#sheet').getBoundingClientRect().right) + 28, isSmall() ? 60 : 80], paddingBottomRight: [40, 40] }
+    // a full-height sheet leaves no map to fit into: aim for what shows once it's pulled back down
+    : { paddingTopLeft: [24, 70], paddingBottomRight: [24, sheetPx(sheetState === 'full' ? 'half' : sheetState) + 16] };
   map.fitBounds(bounds, { ...opts, maxZoom });
 }
 
@@ -254,6 +259,7 @@ function onMapClick(e) {
   const menuWasOpen = !$('#map-menu').hidden;
   hideMapMenu();
   if (!state.net || menuWasOpen || Date.now() - (state.popupClosedAt || 0) < 400) return;
+  if (state.stop !== null) return closeStop();
   const pt = { lat: +e.latlng.lat.toFixed(6), lon: +e.latlng.lng.toFixed(6) };
   if (!state.from) return setEndpoint('from', namedPoint(pt));
   if (!state.to) return setEndpoint('to', namedPoint(pt));
@@ -320,7 +326,7 @@ function setEndpoint(which, pt, { plan: doPlan = true, pan = false } = {}) {
   if (pt.pending) resolveName(which, pt);
   if (pan) map.panTo([pt.lat, pt.lon]);
   updateSaveButtons();
-  if (doPlan) plan();
+  if (doPlan) { state.formOpen = false; plan(); }
 }
 
 async function resolveName(which, pt) {
@@ -330,7 +336,8 @@ async function resolveName(which, pt) {
       pt.name = name;
       pt.pending = false;
       $(which === 'from' ? '#from-input' : '#to-input').value = name;
-      if (state.selected) renderResults();
+      if (state.selected) refreshResults();
+      else renderFormState();
     }
   } catch { /* keep "Point on map" */ }
 }
@@ -378,6 +385,12 @@ function initForm() {
     plan();
   });
   $$('.seg button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+  $('#trip-summary').addEventListener('click', () => {
+    state.formOpen = true;
+    renderFormState();
+    setSheet(sheetState === 'peek' ? 'half' : sheetState);
+    $('#sheet-scroll').scrollTop = 0;
+  });
   $('#when-date').addEventListener('change', () => plan());
   $('#when-time').addEventListener('change', () => plan());
   $('#suggest').addEventListener('mousedown', (e) => e.preventDefault()); // keep input focus while tapping
@@ -390,6 +403,7 @@ function setMode(mode, { doPlan = true } = {}) {
   state.mode = mode;
   $$('.seg button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.mode === mode)));
   $('#when-inputs').hidden = mode === 'now';
+  if (mode === 'now') state.formOpen = false;
   if (mode !== 'now' && !$('#when-date').value) {
     const n = nowChicago();
     const [y, m, d] = splitDate(n.date);
@@ -398,6 +412,26 @@ function setMode(mode, { doPlan = true } = {}) {
     $('#when-time').value = `${String(Math.floor(mins / 60) % 24).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
   }
   if (doPlan) plan();
+}
+
+function whenText() {
+  if (state.mode === 'now') return 'Leave now';
+  const { date, secs } = queryTime();
+  const day = date === nowChicago().date ? '' : `, ${formatDay(date, secs)}`;
+  return `${state.mode === 'arrive' ? 'Arrive by' : 'Depart'} ${formatClock(date, secs)}${day}`;
+}
+
+/** Once both ends are set, phones show the form as one line until it's tapped. */
+function renderFormState() {
+  const folded = !!(state.from && state.to) && !state.formOpen && $('#suggest').hidden;
+  $('#sheet').dataset.form = folded ? 'folded' : 'open';
+  const btn = $('#trip-summary');
+  btn.setAttribute('aria-expanded', String(!folded));
+  if (folded) {
+    btn.setAttribute('aria-label', `Change trip: ${state.from.name} to ${state.to.name}, ${whenText()}`);
+    btn.innerHTML = `<span class="ts-trip"><span class="ts-name">${esc(state.from.name)}</span><span class="ts-arrow">→</span><span class="ts-name">${esc(state.to.name)}</span></span>
+      <span class="ts-when">${esc(whenText())}</span>`;
+  }
 }
 
 // ------------------------------------------------------------ suggestions
@@ -433,6 +467,7 @@ function showSuggestions(query) {
   box.innerHTML = html;
   box.hidden = false;
   $('#results').hidden = true;
+  $('#sheet').dataset.panel = 'suggest';
 }
 
 function suggestionButton(e, icon) {
@@ -485,6 +520,7 @@ function pickFirstSuggestion(q) {
 function closeSuggestions() {
   $('#suggest').hidden = true;
   $('#results').hidden = false;
+  if ($('#sheet').dataset.panel === 'suggest') delete $('#sheet').dataset.panel;
   state.active = null;
   // restore the endpoint names if the user typed but didn't pick anything
   for (const w of ['from', 'to']) if (state[w]) $(`#${w}-input`).value = state[w].name;
@@ -591,8 +627,10 @@ async function plan({ quiet = false } = {}) {
   const { date, secs } = queryTime();
   const isNow = state.mode === 'now';
   if (!quiet) {
+    closeStop();
     $('#results').innerHTML = '<div class="status-line"><span class="inline-spin"></span> Finding the best buses…</div>';
-    if (!isDesktop() && sheetState === 'peek') setSheet('half');
+    renderFormState();
+    setSheet(!isDesktop() && sheetState === 'peek' ? 'half' : sheetState);
   }
   const from = { ...state.from }, to = { ...state.to };
   const [rt, walks] = await Promise.all([
@@ -600,12 +638,14 @@ async function plan({ quiet = false } = {}) {
     withTimeout(walkDistances(from, to), 5000).catch((e) => { console.warn('walking router', e); return null; }),
   ]);
   if (seq !== state.seq) return;
+  const query = {
+    from, to, date, secs, mode: state.mode === 'arrive' ? 'arrive' : 'depart', timetable: rt || undefined,
+    walkDistances: walks || undefined, earliest: Math.round((Date.now() - serviceDayStart(date)) / 1000),
+  };
+  const options = { walkSpeed: settings.walkSpeed, maxWalk: settings.maxWalk, transferSlack: settings.transferSlack };
   let res;
   try {
-    res = state.planner.plan({
-      from, to, date, secs, mode: state.mode === 'arrive' ? 'arrive' : 'depart', timetable: rt || undefined,
-      walkDistances: walks || undefined,
-    }, { walkSpeed: settings.walkSpeed, maxWalk: settings.maxWalk, transferSlack: settings.transferSlack });
+    res = state.planner.plan(query, options);
   } catch (err) {
     console.error(err);
     $('#results').innerHTML = `<div class="warn-box">Something went wrong while planning: ${esc(err.message)}</div>`;
@@ -617,11 +657,18 @@ async function plan({ quiet = false } = {}) {
     const i = res.itineraries.findIndex((it) => it.signature === prevSig);
     if (state.selected.walk) state.selected = { walk: true };
     else if (i >= 0) state.selected = { i, it: res.itineraries[i] };
-    else { state.selected = null; if (quiet) toast('Trip options updated'); }
+    else {
+      // Trips drop out of the search once it's time to leave. Keep the chosen one until it's over.
+      const kept = quiet && isNow ? state.planner.retime(state.selected.it, query, options) : null;
+      const over = kept && secs > kept.arrive + 600;
+      state.selected = kept && !over ? { it: kept } : null;
+      if (quiet && !state.selected) toast(over ? 'Trip finished' : 'Trip options updated');
+    }
   }
-  renderResults();
+  if (quiet) refreshResults();
+  else renderResults();
   if (state.selected) drawSelection(false);
-  else drawPreview();
+  else drawPreview({ fit: !quiet }); // a background refresh must not move the map
   updateHash();
 }
 
@@ -629,6 +676,8 @@ function tick(force = false) {
   const r = state.result;
   if (!r || document.hidden) return;
   if (r.isNow && (force || Date.now() - r.at > 55000)) plan({ quiet: true });
+  // "arrive by" options expire too: search again when one's leave time has passed
+  else if (r.mode === 'arrive' && !state.selected && r.itineraries.some((it) => toEpochMs(r.date, it.depart) < Date.now())) plan({ quiet: true });
   if (state.selected?.it && r.isNow) refreshVehicles();
 }
 
@@ -642,11 +691,37 @@ function ctxForRender() {
   };
 }
 
+/** Re-render in the background: keep the scroll position, opened stop lists and walking directions. */
+function refreshResults() {
+  const box = $('#results'), scroller = $('#sheet-scroll');
+  const top = scroller.scrollTop, trip = box.dataset.trip;
+  const routeFocus = $('.route-focus', box);
+  const lists = $$('details', box).map((d) => d.open);
+  const walks = $$('.walk-steps', box).filter((w) => !w.hidden).map((w) => [w.dataset.leg, w.innerHTML]);
+  renderResults();
+  if (trip && box.dataset.trip === trip) {
+    $$('details', box).forEach((d, i) => { d.open = !!lists[i]; });
+    for (const [leg, html] of walks) {
+      const w = $(`.walk-steps[data-leg="${leg}"]`, box);
+      if (w) { w.hidden = false; w.innerHTML = html; }
+    }
+  }
+  if (routeFocus && state.focusRoute !== null) box.prepend(routeFocus);
+  if (trip === box.dataset.trip) scroller.scrollTop = top;
+}
+
 function renderResults() {
+  renderList();
+  renderFormState();
+  if (!sheetDragging) setSheet(sheetState); // the panel header may have changed height
+}
+
+function renderList() {
   const box = $('#results');
   const r = state.result;
   if (!state.net) return;
   $('#sheet').dataset.view = 'list';
+  box.dataset.trip = '';
   if (!state.from || !state.to) {
     box.innerHTML = `<div class="hint"><b>Plan a trip</b><ol>
       <li>Tap the map where you're starting (<b>A</b>), then where you're going (<b>B</b>).</li>
@@ -681,6 +756,9 @@ function renderResults() {
   if (walkFirst && walkCard) html += walkCard;
   if (its.length) {
     html += its.map((it, i) => R.itineraryCard(net, it, i, ctx)).join('');
+  } else if (r.tooLate) {
+    html += `<div class="empty"><b>It's too late to arrive by ${formatClock(r.date, r.secs)} by bus or train.</b>
+      <button class="btn primary" data-act="now" type="button">See trips leaving now</button></div>`;
   } else {
     html += `<div class="empty"><b>No bus or train trip found.</b>Try a different time, or allow a longer walk to the stop in Settings.</div>`;
   }
@@ -704,6 +782,7 @@ function onResultsClick(ev) {
   }
   const act = ev.target.closest('[data-act]')?.dataset.act;
   if (act === 'refresh') return plan();
+  if (act === 'now') return setMode('now');
   const card = ev.target.closest('.card');
   if (card) {
     if (card.dataset.walk) state.selected = { walk: true };
@@ -711,6 +790,7 @@ function onResultsClick(ev) {
       const i = +card.dataset.i;
       state.selected = { i, it: state.result.itineraries[i] };
     }
+    state.formOpen = false;
     renderResults();
     drawSelection(true);
     $('#sheet-scroll').scrollTop = 0;
@@ -731,6 +811,7 @@ function renderDetails() {
   const box = $('#results');
   const sel = state.selected;
   const r = state.result;
+  box.dataset.trip = sel.walk ? 'walk' : sel.it.signature;
   if (sel.walk) {
     const w = r.walkOnly;
     box.innerHTML = `<div class="details"><div class="details-head">
@@ -756,13 +837,16 @@ async function toggleWalkSteps(idx) {
   if (!el.hidden) { el.hidden = true; return; }
   el.hidden = false;
   el.innerHTML = '<div class="muted"><span class="inline-spin"></span> Loading…</div>';
-  const leg = state.selected.it.legs[idx];
+  const { legs, signature } = state.selected.it;
+  let html;
   try {
-    const wr = await walkRoute(leg.from, leg.to);
-    el.innerHTML = R.walkStepsHtml(wr.steps);
+    html = R.walkStepsHtml((await walkRoute(legs[idx].from, legs[idx].to)).steps);
   } catch {
-    el.innerHTML = '<div class="muted">Walking directions are unavailable right now.</div>';
+    html = '<div class="muted">Walking directions are unavailable right now.</div>';
   }
+  // a background refresh may have replaced the element while we waited
+  const now = $(`.walk-steps[data-leg="${idx}"]`);
+  if (now && state.selected?.it?.signature === signature) now.innerHTML = html;
 }
 
 async function share() {
@@ -783,13 +867,20 @@ function clearItinerary() {
   dimRoutes(state.focusRoute !== null);
 }
 
-function drawPreview() {
+function drawPreview({ fit = true } = {}) {
   // show the first option faintly so the map explains the list
   clearItinerary();
   const it = state.result?.itineraries?.[0];
   if (it) drawItinerary(it, { faint: true });
+  if (fit) fitTrip();
+}
+
+/** Frame the whole trip in the part of the map the panel leaves visible. */
+function fitTrip() {
+  if (!state.from || !state.to) return;
   const b = L.latLngBounds([[state.from.lat, state.from.lon], [state.to.lat, state.to.lon]]);
-  if (it) for (const l of it.legs) b.extend([l.from.lat, l.from.lon]);
+  const it = state.selected?.it || state.result?.itineraries?.[0];
+  if (it) for (const l of it.legs) b.extend([l.from.lat, l.from.lon]).extend([l.to.lat, l.to.lon]);
   fitVisible(b, 16);
 }
 
@@ -874,20 +965,59 @@ async function refreshVehicles() {
 
 function openStop(s) {
   const net = state.net;
-  if (!isDesktop() && sheetState !== 'peek') setSheet('peek');
-  const popup = L.popup({ maxWidth: 320, minWidth: 250, autoPanPaddingBottomRight: [20, (isDesktop() ? 0 : sheetPx('peek')) + 20], autoPanPaddingTopLeft: [isDesktop() ? 440 : 20, 70] })
+  if (isSmall()) return openStopPanel(s);
+  const popup = L.popup({ maxWidth: 320, minWidth: 250, autoPanPaddingBottomRight: [20, 20], autoPanPaddingTopLeft: [440, 70] })
     .setLatLng([net.stopLat[s], net.stopLon[s]]);
   // a DOM node (not a string) so popup.update() keeps the departures we add later
   const el = document.createElement('div');
   el.innerHTML = R.stopInfo(net, s, state.alerts);
   popup.setContent(el).openOn(map);
+  onStopAction(el, s, () => map.closePopup());
+  loadDepartures(s, el.querySelector('.deps'), popup);
+}
+
+function onStopAction(el, s, close) {
+  const net = state.net;
   el.querySelector('.si-actions').addEventListener('click', (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (!act) return;
-    map.closePopup();
+    close();
     setEndpoint(act, { lat: net.stopLat[s], lon: net.stopLon[s], name: net.stopName[s] });
   });
-  loadDepartures(s, el.querySelector('.deps'), popup);
+}
+
+/** Phones: the departure board takes over the panel, where a map popup wouldn't fit. */
+function openStopPanel(s) {
+  const net = state.net;
+  if (state.stop === null) state.sheetBeforeStop = sheetState;
+  state.stop = s;
+  const board = $('#stop-board');
+  board.innerHTML = `<div class="details-head">
+      <button class="icon-btn stop-close" type="button" aria-label="Close stop">${R.ICONS.back}</button>
+      <div class="dh-main"><div class="times">${esc(net.stopName[s])}</div></div></div>${R.stopInfo(net, s, state.alerts)}`;
+  board.hidden = false;
+  $('#sheet').dataset.panel = 'stop';
+  board.querySelector('.stop-close').addEventListener('click', closeStop);
+  onStopAction(board, s, closeStop);
+  setSheet('half');
+  $('#sheet-scroll').scrollTop = 0;
+  const at = [net.stopLat[s], net.stopLon[s]];
+  stopMark?.remove();
+  stopMark = L.circleMarker(at, { radius: 11, weight: 4, color: '#1a73e8', fillColor: '#fff', fillOpacity: 1, interactive: false }).addTo(map);
+  map.panInside(at, isDesktop()
+    ? { paddingTopLeft: [$('#sheet').getBoundingClientRect().right + 40, 70], paddingBottomRight: [70, 40] }
+    : { paddingTopLeft: [40, 80], paddingBottomRight: [70, sheetPx('half') + 40] });
+  loadDepartures(s, board.querySelector('.deps'));
+}
+
+function closeStop() {
+  if (state.stop === null) return;
+  state.stop = null;
+  stopMark?.remove();
+  stopMark = null;
+  $('#stop-board').hidden = true;
+  if ($('#sheet').dataset.panel === 'stop') delete $('#sheet').dataset.panel;
+  setSheet(state.sheetBeforeStop);
 }
 
 async function loadDepartures(s, box, popup) {
@@ -903,7 +1033,7 @@ async function loadDepartures(s, box, popup) {
   } catch {
     box.innerHTML = R.departuresList(net, scheduledDepartures(s), 'schedule');
   }
-  popup.update();
+  popup?.update();
 }
 
 function scheduledDepartures(s) {
@@ -1038,6 +1168,7 @@ function focusRoute(index) {
   const r = net.routes[index];
   closeDrawers();
   map.closePopup();
+  closeStop();
   state.focusRoute = index;
   if (settings.hiddenRoutes.includes(r.id) || !routeVisible(r)) {
     settings.hiddenRoutes = settings.hiddenRoutes.filter((x) => x !== r.id);
@@ -1104,14 +1235,27 @@ function renderAbout() {
 
 // ------------------------------------------------------------- the sheet
 
-let sheetState = 'half';
+const HANDLE_PX = 28; // .sheet-handle height in app.css
+let sheetState = 'half', sheetDragging = false, keyboardPx = 0;
+
+const cssPx = (name) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || 0;
+
+/** Page height ignoring the keyboard. iOS Safari shrinks innerHeight while it's up; clientHeight stays put. */
+const pagePx = () => document.documentElement.clientHeight;
+
+/** Height of whatever is pinned at the top of the panel right now. */
+function sheetHeadPx() {
+  const head = ['#stop-board .details-head', '#results .details-head', '#trip-summary', '#trip-form'].map((q) => $(q)).find((e) => e?.offsetParent);
+  return head ? head.getBoundingClientRect().height : 0;
+}
 
 function sheetPx(s) {
-  const formH = $('#trip-form').getBoundingClientRect().height;
-  const top = 56 + (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-t')) || 0);
-  if (s === 'peek') return Math.round(formH + 22 + 64);
-  if (s === 'full') return Math.round(innerHeight - top);
-  return Math.round(Math.max(innerHeight * 0.5, formH + 140));
+  // with the keyboard up, "full" is everything still visible above it
+  const full = Math.round(keyboardPx ? visualViewport.height - 8 : pagePx() - 56 - cssPx('--safe-t'));
+  if (s === 'full') return full;
+  const head = HANDLE_PX + sheetHeadPx();
+  if (s === 'peek') return Math.min(full, Math.round(head + 12 + cssPx('--safe-b')));
+  return Math.min(full, Math.round(Math.max(pagePx() * 0.54, head + 140)));
 }
 
 function setSheet(s) {
@@ -1130,19 +1274,26 @@ function setSheet(s) {
 function initSheet() {
   const el = $('#sheet');
   const handle = $('#sheet-handle');
-  let startY = 0, startH = 0, dragging = false, moved = false, lastY = 0, lastT = 0, vel = 0;
+  let startY = 0, startH = 0, moved = false, lastY = 0, lastT = 0, vel = 0, onHandle = false, draggedAt = 0;
+  // the handle is small, so the row under it (trip summary or details header) drags the panel too
   const onDown = (e) => {
-    if (isDesktop()) return;
-    dragging = true; moved = false;
+    if (isDesktop() || !e.isPrimary || !e.target.closest('.sheet-handle, .trip-summary, .details-head')) return;
+    onHandle = !!e.target.closest('.sheet-handle');
+    moved = false; vel = 0;
     startY = lastY = e.clientY; lastT = performance.now();
     startH = el.getBoundingClientRect().height;
-    el.classList.add('dragging');
-    handle.setPointerCapture(e.pointerId);
+    addEventListener('pointermove', onMove);
+    addEventListener('pointerup', onUp);
+    addEventListener('pointercancel', onUp);
   };
   const onMove = (e) => {
-    if (!dragging) return;
+    if (!e.isPrimary) return;
     const dy = e.clientY - startY;
-    if (Math.abs(dy) > 4) moved = true;
+    if (!moved) {
+      if (Math.abs(dy) <= 4) return;
+      moved = sheetDragging = true;
+      el.classList.add('dragging');
+    }
     const now = performance.now();
     vel = (e.clientY - lastY) / Math.max(1, now - lastT);
     lastY = e.clientY; lastT = now;
@@ -1150,11 +1301,18 @@ function initSheet() {
     el.style.height = `${h}px`;
     document.documentElement.style.setProperty('--sheet-h', `${h}px`);
   };
-  const onUp = () => {
-    if (!dragging) return;
-    dragging = false;
+  const onUp = (e) => {
+    if (!e.isPrimary) return;
+    removeEventListener('pointermove', onMove);
+    removeEventListener('pointerup', onUp);
+    removeEventListener('pointercancel', onUp);
+    sheetDragging = false;
     el.classList.remove('dragging');
-    if (!moved) { setSheet(sheetState === 'peek' ? 'half' : sheetState === 'half' ? 'full' : 'half'); return; }
+    if (!moved) {
+      if (onHandle && e.type === 'pointerup') setSheet(sheetState === 'peek' ? 'half' : sheetState === 'half' ? 'full' : 'half');
+      return;
+    }
+    draggedAt = performance.now();
     const h = el.getBoundingClientRect().height;
     const opts = ['peek', 'half', 'full'].map((s) => [s, sheetPx(s)]);
     let target;
@@ -1163,16 +1321,44 @@ function initSheet() {
     else target = opts.reduce((a, b) => (Math.abs(b[1] - h) < Math.abs(a[1] - h) ? b : a))[0];
     setSheet(target);
   };
-  handle.addEventListener('pointerdown', onDown);
-  handle.addEventListener('pointermove', onMove);
-  handle.addEventListener('pointerup', onUp);
-  handle.addEventListener('pointercancel', onUp);
+  el.addEventListener('pointerdown', onDown);
+  // letting go after a drag must not also press the button under the finger
+  el.addEventListener('click', (e) => { if (performance.now() - draggedAt < 80) { e.preventDefault(); e.stopPropagation(); } }, true);
   handle.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSheet(sheetState === 'full' ? 'half' : 'full'); }
   });
-  addEventListener('resize', () => setSheet(sheetState));
+  let beside = isDesktop();
+  addEventListener('resize', () => {
+    if (!sheetDragging) setSheet(sheetState);
+    if (beside === isDesktop()) return;
+    beside = !beside; // phone turned: the panel moved, so the old framing hides the trip
+    setTimeout(() => { map.invalidateSize({ animate: false }); fitTrip(); }, 300);
+  });
+  initKeyboard();
   setSheet('peek');
-  requestAnimationFrame(() => setSheet('peek'));
+  requestAnimationFrame(() => setSheet(sheetState));
+}
+
+/** Phone keyboards cover the page without resizing it: lift the panel above them. */
+function initKeyboard() {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  const update = () => {
+    const typing = document.activeElement?.matches('input[type="search"]');
+    const covered = Math.round(pagePx() - vv.height);
+    // held sideways there may be almost nothing left: squashing the panel into it would hide the field too
+    const px = typing && vv.scale < 1.05 && covered > 80 && vv.height > 160 ? covered : 0;
+    if (!px && !keyboardPx) return;
+    keyboardPx = px;
+    // iOS also slides the page up to show the field, so part of the covered height can be above the view
+    const above = px ? Math.min(px, Math.max(0, Math.round(vv.offsetTop))) : 0;
+    document.documentElement.style.setProperty('--kb', `${px - above}px`);
+    document.documentElement.style.setProperty('--kb-top', `${above}px`);
+    if (!sheetDragging) setSheet(sheetState);
+  };
+  vv.addEventListener('resize', update);
+  vv.addEventListener('scroll', update);
+  addEventListener('focusout', () => setTimeout(update, 50));
 }
 
 // ---------------------------------------------------------------- URL hash

@@ -115,6 +115,12 @@ function stopLabel(net, pt) {
   return `${esc(pt.name)}<span class="stopno">Stop #${esc(net.stopId[pt.stop])}${desc ? ` · ${esc(desc)}` : ''}</span>`;
 }
 
+const TRIP_WARNINGS = {
+  cancelled: 'A bus or train on this trip has been cancelled.',
+  skipped: 'Your bus is no longer stopping at one of your stops.',
+  connection: 'You may miss your transfer because of a delay.',
+};
+
 /** Step-by-step instructions for one itinerary. */
 export function itineraryDetails(net, it, ctx) {
   const d = it.date;
@@ -160,12 +166,13 @@ export function itineraryDetails(net, it, ctx) {
       steps.push(step('info', ICONS.clock, `Transfer at this stop${wait >= 1 ? ` — wait about ${wait} min` : ''}`, 'minor'));
     }
     const dir = DIRS[l.dirText] ? ` (${DIRS[l.dirText]})` : '';
-    const nStops = l.alight - l.board;
+    const nStops = l.stops.slice(1).filter((s) => !s.skipped).length;
     const rideMin = Math.round((l.end - l.start) / 60);
     const alerts = (ctx.alerts?.byRoute.get(route.id) || []).slice(0, 2)
       .map((a) => `<div class="alert">${ICONS.alert}<span>${esc(a.header)}</span></div>`).join('');
-    const stopsList = l.stops.map((s, k) => `<li class="${k === 0 || k === l.stops.length - 1 ? 'end' : ''}"><span>${formatClock(d, s.time)}</span> ${esc(net.stopName[s.stop])}</li>`).join('');
-    const prevStop = l.alight - 1 > l.board ? net.stopName[net.patterns[l.pattern].stops[l.alight - 1]] : '';
+    const stopsList = l.stops.map((s, k) => `<li class="${k === 0 || k === l.stops.length - 1 ? 'end' : s.skipped ? 'skipped' : ''}"><span>${s.skipped ? 'Skipped' : formatClock(d, s.time)}</span> ${esc(net.stopName[s.stop])}</li>`).join('');
+    const before = l.stops.slice(1, -1).filter((s) => !s.skipped).pop(); // last stop served before yours
+    const prevStop = before ? net.stopName[before.stop] : '';
     const tip = !rail && prevStop ? `<div class="tip">Pull the cord (or press the stop button) after <b>${esc(prevStop)}</b> — your stop is next.</div>` : '';
     const railTip = rail ? `<div class="tip">Board on the platform for trains toward <b>${esc(l.headsign)}</b>.</div>` : '';
     steps.push(step('board', `<b>${formatClock(d, l.start)}</b>`,
@@ -180,15 +187,19 @@ export function itineraryDetails(net, it, ctx) {
 
   steps.push(step('end', `<b>${formatClock(d, it.arrive)}</b>`, `Arrive at ${esc(dest.name)}`));
 
+  const underway = ctx.isNow && ctx.toMs(it.depart) < Date.now() - 60000;
+  const countdown = !ctx.isNow ? '' : underway ? ` · ${ctx.toMs(it.arrive) < Date.now() - 60000 ? 'arrived' : 'arrive'} ${relative(ctx.toMs(it.arrive))}` : ` · leave ${relative(ctx.toMs(it.depart))}`;
+  const warning = it.warning ? `<div class="warn-box" role="alert">${TRIP_WARNINGS[it.warning]} Go back to see other options.</div>` : '';
   return `<div class="details">
     <div class="details-head">
       <button class="icon-btn back" type="button" aria-label="Back to options">${ICONS.back}</button>
       <div class="dh-main">
         <div class="times">${formatClock(d, it.depart)} – ${formatClock(d, it.arrive)} <span class="dur">${formatDuration(it.duration)}</span></div>
-        <div class="meta">${it.transfers ? `${it.transfers} transfer${it.transfers > 1 ? 's' : ''} · ` : 'No transfers · '}walk ${formatDistance(it.walkMeters)}${ctx.isNow ? ` · leave ${relative(ctx.toMs(it.depart))}` : ''}</div>
+        <div class="meta">${it.transfers ? `${it.transfers} transfer${it.transfers > 1 ? 's' : ''} · ` : 'No transfers · '}walk ${formatDistance(it.walkMeters)}${countdown}</div>
       </div>
       <button class="icon-btn share" type="button" aria-label="Share this trip">${ICONS.share}</button>
     </div>
+    ${warning}
     <ol class="steps">${steps.join('')}</ol>
     <p class="fine">Times are Central Time. ${it.realtime ? 'Live predictions come from Metro Transit and can change.' : 'Scheduled times; buses can run early or late.'}</p>
   </div>`;

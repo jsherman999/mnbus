@@ -291,7 +291,14 @@ export function reverseTimetable(ct) {
     }
     let cancelled = null;
     if (p.cancelled) cancelled = Uint8Array.from(order, (j) => p.cancelled[j]);
-    return { n, nTrips, dep, arr, stops, flags, cancelled, tripMap: Int32Array.from(order) };
+    let skipped = null;
+    if (p.skipped) {
+      skipped = new Uint8Array(nTrips * n);
+      order.forEach((j, r) => {
+        for (let i = 0; i < n; i++) skipped[r * n + i] = p.skipped[j * n + (n - 1 - i)];
+      });
+    }
+    return { n, nTrips, dep, arr, stops, flags, cancelled, skipped, tripMap: Int32Array.from(order) };
   });
   ct._reversed = { date: ct.date, patterns, reversed: true };
   return ct._reversed;

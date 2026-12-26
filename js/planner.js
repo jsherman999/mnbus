@@ -4,7 +4,7 @@
 
 import { raptor } from './raptor.js';
 import { reverseTimetable, WALK_DETOUR } from './network.js';
-import { haversine, addDays } from './util.js';
+import { haversine, addDays, serviceDayStart } from './util.js';
 
 export const DEFAULTS = {
   walkSpeed: 1.25,       // m/s (about 2.8 mph)
@@ -23,7 +23,8 @@ export class Planner {
 
   /**
    * @param q {from:{lat,lon,name}, to:{lat,lon,name}, date:'YYYYMMDD', secs, mode:'depart'|'arrive',
-   *           timetable?: compiled timetable override (real-time), walkDistances?: {from:Map, to:Map, direct}}
+   *           timetable?: compiled timetable override (real-time), walkDistances?: {from:Map, to:Map, direct},
+   *           earliest?: 'arrive' only, seconds on `date`: drop options that would have had to leave before this}
    */
   plan(q, options = {}) {
     const o = { ...DEFAULTS, ...options };
@@ -78,7 +79,7 @@ export class Planner {
           const it = add(legs);
           if (it) found.push(it);
         }
-        if (!found.length) break;
+        if (!found.length || (q.earliest !== undefined && found.every((it) => it.depart < q.earliest))) break;
         T = Math.max(...found.map((it) => it.arrive)) - 60;
         if (T < q.secs - 4 * 3600) break;
       }
@@ -106,13 +107,71 @@ export class Planner {
       candidates.sort((a, b) => a.arrive - b.arrive || b.depart - a.depart);
     }
 
-    const itineraries = pareto(candidates)
+    const usable = q.mode === 'arrive' && q.earliest !== undefined
+      ? candidates.filter((it) => it.depart >= q.earliest) : candidates;
+    const itineraries = pareto(usable)
       .sort(q.mode === 'arrive'
         ? (a, b) => b.depart - a.depart || a.arrive - b.arrive
         : (a, b) => a.depart - b.depart || a.arrive - b.arrive)
       .slice(0, o.results);
     labelItineraries(itineraries);
-    return { itineraries, walkOnly, access: access.length, egress: egress.length };
+    return { itineraries, walkOnly, tooLate: !usable.length && candidates.length > 0, access: access.length, egress: egress.length };
+  }
+
+  /**
+   * Update the times of a trip the rider already chose. A fresh search can't return
+   * it once its leave time has passed, but they still need its directions.
+   * What has already happened (relative to q.secs) keeps the times it had.
+   * Sets `warning` when the trip no longer works: 'cancelled' | 'skipped' | 'connection'.
+   * @returns the updated itinerary, or null when its vehicles aren't in the timetable
+   */
+  retime(it, q, options = {}) {
+    const o = { ...DEFAULTS, ...options };
+    const net = this.net;
+    const ct = q.timetable || net.compile(q.date);
+    const walkSecs = (m) => Math.round(m / o.walkSpeed);
+    const access = it.legs[0], egress = it.legs[it.legs.length - 1];
+    const raw = [];
+    for (const l of it.legs.slice(1, -1)) {
+      if (l.type === 'walk') { raw.push({ type: 'walk', from: l.from.stop, to: l.to.stop }); continue; }
+      const hit = ct.tripIndex.get(`${l.tripId}|${l.serviceDate}`);
+      if (!hit) return null;
+      raw.push({ type: 'ride', pattern: hit[0], trip: hit[1], board: l.board, alight: l.alight });
+    }
+    raw.egressStop = egress.from.stop;
+    const next = buildItinerary({
+      net, ct, o, q, walkSecs, accessSecs: new Map(), egressSecs: new Map(),
+      access: [{ stop: access.to.stop, meters: access.meters }], egress: [{ stop: egress.from.stop, meters: egress.meters }],
+    }, raw);
+    if (!next) return null;
+
+    // old times are relative to the old date; they differ after midnight
+    const shift = (serviceDayStart(q.date) - serviceDayStart(it.date)) / 1000;
+    const past = (t) => t - shift <= q.secs;
+    let warning = '';
+    next.legs.forEach((l, i) => {
+      const old = it.legs[i];
+      const boarded = past(old.start), done = past(old.end);
+      if (l.type === 'ride') {
+        const cp = ct.patterns[l.pattern];
+        const skips = (pos) => cp.skipped && cp.skipped[l.trip * cp.n + pos];
+        if (!boarded && cp.cancelled && cp.cancelled[l.trip]) warning ||= 'cancelled';
+        else if ((!boarded && skips(l.board)) || (!done && skips(l.alight))) warning ||= 'skipped';
+        else if (!boarded && i > 1 && l.start < next.legs[i - 1].end) warning ||= 'connection';
+        l.stops.forEach((s, k) => { if (past(old.stops[k].time)) s.time = old.stops[k].time - shift; });
+      }
+      const length = l.end - l.start;
+      if (boarded) l.start = old.start - shift;
+      if (done) l.end = old.end - shift;
+      else if (l.type === 'walk') l.end = l.start + length;
+      else l.end = Math.max(l.end, l.start);
+    });
+    next.depart = next.legs[0].start;
+    next.arrive = next.legs[next.legs.length - 1].end;
+    next.duration = next.arrive - next.depart;
+    next.warning = warning;
+    next.tags = it.tags;
+    return next;
   }
 
   /** Stops reachable on foot from a point: [{stop, meters}] (walking metres). */
@@ -207,7 +266,9 @@ export function buildItinerary(ctx, rawLegs) {
     wait += Math.max(0, dep - clock);
     const stopsList = [];
     for (let i = l.board; i <= l.alight; i++) {
-      stopsList.push({ stop: pat.stops[i], time: i === l.board ? dep : cp.arr[row + i] });
+      stopsList.push({
+        stop: pat.stops[i], time: i === l.board ? dep : cp.arr[row + i], skipped: !!(cp.skipped && cp.skipped[row + i]),
+      });
     }
     legs.push({
       type: 'ride', route: pat.route, routeLabel: route.label, pattern: l.pattern, trip: l.trip,

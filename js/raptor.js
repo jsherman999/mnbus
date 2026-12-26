@@ -69,11 +69,11 @@ export function raptor(net, view, sources, targets, opts) {
       if (excluded && excluded.has(net.patterns[p].route)) continue;
       const pat = view.patterns[p];
       if (!pat.nTrips) continue;
-      const { n, dep, arr, stops, flags, cancelled } = pat;
+      const { n, dep, arr, stops, flags, skipped } = pat;
       let trip = -1, boardPos = -1;
       for (let i = startPos; i < n; i++) {
         const s = stops[i];
-        if (trip >= 0 && !(flags && flags[i] & 2)) {
+        if (trip >= 0 && !(flags && flags[i] & 2) && !(skipped && skipped[trip * n + i])) {
           const a = arr[trip * n + i];
           if (a < best[s] && a < targetBest) {
             cur.arr[s] = a;
@@ -91,7 +91,7 @@ export function raptor(net, view, sources, targets, opts) {
         if (ready < INF && !(flags && flags[i] & 1)) {
           const t = ready + (prev.start[s] ? startSlack : transferSlack);
           if (trip < 0 || t <= dep[trip * n + i]) {
-            const nt = earliestTrip(pat, i, t, cancelled);
+            const nt = earliestTrip(pat, i, t);
             if (nt >= 0 && (trip < 0 || dep[nt * n + i] < dep[trip * n + i])) {
               trip = nt;
               boardPos = i;
@@ -160,9 +160,10 @@ function copyRound(prev) {
   return r; // kind stays INHERIT (0)
 }
 
-/** Earliest non-cancelled trip departing position i at or after t. */
-function earliestTrip(pat, i, t, cancelled) {
-  const { n, nTrips, dep } = pat;
+/** Earliest trip departing position i at or after t that is running and serves the stop. */
+function earliestTrip(pat, i, t) {
+  const { n, nTrips, dep, cancelled, skipped } = pat;
+  const unusable = (j) => (cancelled && cancelled[j]) || (skipped && skipped[j * n + i]);
   let lo = 0, hi = nTrips;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
@@ -171,13 +172,13 @@ function earliestTrip(pat, i, t, cancelled) {
   // real-time data can reorder trips slightly; look around the binary-search hit
   let bestTrip = -1, bestDep = INF;
   for (let j = Math.max(0, lo - 4); j < Math.min(nTrips, lo + 6); j++) {
-    if (cancelled && cancelled[j]) continue;
+    if (unusable(j)) continue;
     const d = dep[j * n + i];
     if (d >= t && d < bestDep) { bestDep = d; bestTrip = j; }
   }
   if (bestTrip < 0) {
     for (let j = lo + 6; j < nTrips; j++) {
-      if (cancelled && cancelled[j]) continue;
+      if (unusable(j)) continue;
       if (dep[j * n + i] >= t) return j;
     }
   }

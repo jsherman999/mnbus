@@ -236,6 +236,7 @@ export function applyTripUpdates(net, ct, feed) {
     }
     if (tu.trip.rel === 3) { cp.cancelled[j] = 1; cancelled++; continue; }
     const n = cp.n, row = j * n;
+    const predicted = new Uint8Array(n); // stops with their own prediction in the feed
     let ptr = 0, delay = null, any = false;
     const stops = cp.stops;
     for (const u of tu.updates) {
@@ -249,6 +250,14 @@ export function applyTripUpdates(net, ct, feed) {
       // propagate previous delay across stops between updates
       if (delay !== null) for (let k = ptr; k < i; k++) { cp.arr[row + k] += delay; cp.dep[row + k] += delay; }
       if (u.rel === 2) { delay = null; ptr = i + 1; continue; } // NO_DATA
+      if (u.rel === 1) { // SKIPPED: the bus drives past, so nobody can get on or off here
+        if (!cp.skipped) cp.skipped = new Uint8Array(cp.nTrips * n);
+        cp.skipped[row + i] = 1;
+        any = true;
+        if (delay !== null) { cp.arr[row + i] += delay; cp.dep[row + i] += delay; }
+        ptr = i + 1;
+        continue;
+      }
       const sa = cp.base.arr[row + i], sd = cp.base.dep[row + i];
       const ev = (e, sched) => (e.time ? toSecs(e.time) : e.delay !== null ? sched + e.delay : null);
       let a = u.arr ? ev(u.arr, sa) : null;
@@ -259,11 +268,19 @@ export function applyTripUpdates(net, ct, feed) {
         cp.arr[row + i] = a;
         cp.dep[row + i] = Math.max(a, d);
         delay = cp.dep[row + i] - sd;
+        predicted[i] = 1;
         any = true;
       }
       ptr = i + 1;
     }
     if (delay !== null) for (let k = ptr; k < n; k++) { cp.arr[row + k] += delay; cp.dep[row + k] += delay; }
+    // A bus running early: stops without a prediction can't be later than the
+    // predicted stop that follows them. Pull those back, never push the prediction out.
+    for (let k = n - 1, limit = Infinity; k >= 0; k--) {
+      if (predicted[k]) { limit = cp.arr[row + k]; continue; }
+      if (cp.dep[row + k] > limit) cp.dep[row + k] = limit;
+      if (cp.arr[row + k] > cp.dep[row + k]) cp.arr[row + k] = cp.dep[row + k];
+    }
     // keep times non-decreasing along the trip
     for (let k = 1; k < n; k++) {
       if (cp.arr[row + k] < cp.dep[row + k - 1]) cp.arr[row + k] = cp.dep[row + k - 1];
