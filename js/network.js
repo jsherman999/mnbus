@@ -194,6 +194,50 @@ export class Network {
     return this.activeServices(date).some((x) => x);
   }
 
+  /** Does this route have any trips on this service date? */
+  routeRuns(route, date) {
+    route.services ??= [...new Set(route.patterns.flatMap((p) => this.timetable[p].v))];
+    return route.services.some((v) => this.serviceActive(this.services[v], date));
+  }
+
+  /**
+   * Campus routes not running on `date` during a break or holiday, with the next
+   * date they run: [{route, next}] (next is null if none is published yet).
+   * It's a break when some route misses a weekday it runs on elsewhere in the
+   * schedule; routes simply being off at weekends, as always, report nothing.
+   */
+  pausedRoutes(date) {
+    const { start, end } = this.meta.feed;
+    if (!start || !end || date < start || date > end) return [];
+    const out = [];
+    let isBreak = false;
+    for (const r of this.routes) {
+      if (!r.umnRoute || this.routeRuns(r, date)) continue;
+      if (!r.usualDays) {
+        r.usualDays = new Set();
+        for (let d = start; d <= end; d = addDays(d, 1)) if (this.routeRuns(r, d)) r.usualDays.add(weekday(d));
+      }
+      let next = null;
+      for (let d = date; d <= end && !next; d = addDays(d, 1)) {
+        if (this.routeRuns(r, d)) next = d;
+        else if (r.usualDays.has(weekday(d))) isBreak = true;
+      }
+      out.push({ route: r.index, next });
+    }
+    return isBreak ? out : [];
+  }
+
+  /** Would this route take you straight from one point to the other, with a short walk at each end? */
+  routeLinks(route, from, to, radius = 400) {
+    if (haversine(from.lat, from.lon, to.lat, to.lon) < radius) return false; // you'd just walk
+    return route.patterns.some((p) => {
+      const near = (pt) => (s) => haversine(pt.lat, pt.lon, this.stopLat[s], this.stopLon[s]) <= radius;
+      const { stops } = this.patterns[p];
+      const board = stops.findIndex(near(from));
+      return board >= 0 && stops.findLastIndex(near(to)) > board;
+    });
+  }
+
   // -------------------------------------------------------------- timetable
 
   /**

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { Network } from '../js/network.js';
 import { Planner } from '../js/planner.js';
 import { applyTripUpdates } from '../js/realtime.js';
+import { pausedNote } from '../js/render.js';
 import { formatClock, formatDuration, formatDistance, nowChicago, addDays, weekday, serviceDayStart } from '../js/util.js';
 
 const [mode = 'fixture', dir] = process.argv.slice(2);
@@ -186,6 +187,50 @@ if (mode === 'fixture') {
     assert.deepEqual([next.date, next.depart, next.arrive], ['20260929', it.depart - 86400, it.arrive - 86400]);
   }
   console.log('live-data and chosen-trip tests passed');
+
+  // Campus routes off for a break. Add a second campus route, 120, that stops from Dec 21 to Jan 15.
+  {
+    const nj = load('network.json'), tj = load('timetable.json');
+    const r121 = nj.routes.findIndex((r) => r.id === '121');
+    const wk = nj.services.findIndex((sv) => sv.id === 'WK');
+    const breakDays = [];
+    for (let d = '20261221'; d <= '20270115'; d = addDays(d, 1)) breakDays.push(d);
+    const term = nj.services.push({ ...nj.services[wk], id: 'TERM', rem: [...(nj.services[wk].rem || []), ...breakDays] }) - 1;
+    const r120 = nj.routes.push({ ...nj.routes[r121], id: '120', label: '120' }) - 1;
+    nj.patterns.forEach((pt, i) => {
+      if (pt.r !== r121) return;
+      nj.patterns.push({ ...pt, r: r120 });
+      tj.patterns.push({ ...tj.patterns[i], v: tj.patterns[i].v.map(() => term) });
+    });
+    const n2 = new Network(nj, tj, null);
+    const off = (d) => Object.fromEntries(n2.pausedRoutes(d).map((x) => [n2.routes[x.route].label, x.next]));
+    const text = (d, day) => pausedNote(n2, n2.pausedRoutes(d), day).replace(/<svg.*?<\/svg>|<[^>]+>/g, '');
+    assert.deepEqual(off('20260928'), {}, 'ordinary Monday');
+    assert.deepEqual(off('20260926'), {}, 'ordinary Saturday: never runs, so not a break');
+    assert.deepEqual(off('20260927'), {}, 'ordinary Sunday');
+    assert.deepEqual(off('20261126'), { 121: '20261127', 120: '20261127' }, 'Thanksgiving');
+    assert.deepEqual(off('20261221'), { 120: '20270118' }, 'break weekday');
+    assert.deepEqual(off('20261226'), { 121: '20261228', 120: '20270118' }, 'break Saturday lists every route that is off');
+    assert.deepEqual(off('20270115'), { 120: '20270118' }, 'last day of the break');
+    assert.deepEqual(off('20270116'), {}, 'the weekend after it is an ordinary one');
+    assert.deepEqual(off('20270118'), {}, 'back to normal');
+    assert.deepEqual(off('20280101'), {}, 'past the published schedule');
+    assert.equal(text('20261221'), "Campus bus 120 isn't running until Mon, Jan 18.");
+    assert.equal(text('20261126'), 'No campus buses until Fri, Nov 27.');
+    assert.equal(text('20261226', 'today'), 'No campus buses today. Off until Mon, Dec 28: 121. Off until Mon, Jan 18: 120.');
+    assert.equal(text('20260928'), '');
+    // a route with no return date yet
+    nj.services[term].end = '20261218';
+    const n3 = new Network(nj, tj, null);
+    assert.deepEqual(n3.pausedRoutes('20261221').map((x) => x.next), [null]);
+    assert.match(pausedNote(n3, n3.pausedRoutes('20261221')), /isn't running through Fri, Dec 31 at least/);
+    // only worth mentioning on trips the route would have covered directly
+    const route = n2.routes[r120];
+    assert.ok(n2.routeLinks(route, coffman, stPaul));
+    assert.ok(!n2.routeLinks(route, coffman, downtownMarquette));
+    assert.ok(!n2.routeLinks(route, coffman, { lat: coffman.lat + 0.001, lon: coffman.lon }), 'close enough to walk');
+    console.log('break-notice tests passed');
+  }
   console.log('\nfixture tests passed');
 } else {
   // Smoke tests on the real feed: next weekday at 8:00 AM and a Saturday evening.

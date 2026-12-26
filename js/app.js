@@ -716,6 +716,14 @@ function renderResults() {
   if (!sheetDragging) setSheet(sheetState); // the panel header may have changed height
 }
 
+/** Notice about campus routes that are off for a break or holiday; `keep` picks the ones that matter here. */
+function campusNote(date, keep = () => true) {
+  const net = state.net;
+  const today = nowChicago().date;
+  const paused = net.pausedRoutes(date).filter((p) => keep(net.routes[p.route]));
+  return R.pausedNote(net, paused, date === today ? 'today' : `on ${formatDay(date)}`);
+}
+
 function renderList() {
   const box = $('#results');
   const r = state.result;
@@ -723,7 +731,7 @@ function renderList() {
   $('#sheet').dataset.view = 'list';
   box.dataset.trip = '';
   if (!state.from || !state.to) {
-    box.innerHTML = `<div class="hint"><b>Plan a trip</b><ol>
+    box.innerHTML = `${campusNote(nowChicago().date)}<div class="hint"><b>Plan a trip</b><ol>
       <li>Tap the map where you're starting (<b>A</b>), then where you're going (<b>B</b>).</li>
       <li>Or search a building, dorm, stop number or address above.</li>
       <li>Drag the pins to adjust. Pick "Depart at" or "Arrive by" to plan ahead.</li></ol></div>
@@ -746,6 +754,7 @@ function renderList() {
   } else if (!net.hasService(r.date)) {
     html += '<div class="warn-box">No scheduled service was found on this date.</div>';
   }
+  html += campusNote(r.date, (route) => net.routeLinks(route, state.from, state.to));
   const its = r.itineraries;
   const walkMin = r.walkOnly.secs / 60;
   const fastest = its.length ? Math.min(...its.map((i) => i.arrive)) : Infinity;
@@ -970,11 +979,13 @@ function openStop(s) {
     .setLatLng([net.stopLat[s], net.stopLon[s]]);
   // a DOM node (not a string) so popup.update() keeps the departures we add later
   const el = document.createElement('div');
-  el.innerHTML = R.stopInfo(net, s, state.alerts);
+  el.innerHTML = R.stopInfo(net, s, state.alerts, stopNote(s));
   popup.setContent(el).openOn(map);
   onStopAction(el, s, () => map.closePopup());
   loadDepartures(s, el.querySelector('.deps'), popup);
 }
+
+const stopNote = (s) => campusNote(nowChicago().date, (route) => state.net.stopRoutes[s].includes(route.index));
 
 function onStopAction(el, s, close) {
   const net = state.net;
@@ -994,7 +1005,7 @@ function openStopPanel(s) {
   const board = $('#stop-board');
   board.innerHTML = `<div class="details-head">
       <button class="icon-btn stop-close" type="button" aria-label="Close stop">${R.ICONS.back}</button>
-      <div class="dh-main"><div class="times">${esc(net.stopName[s])}</div></div></div>${R.stopInfo(net, s, state.alerts)}`;
+      <div class="dh-main"><div class="times">${esc(net.stopName[s])}</div></div></div>${R.stopInfo(net, s, state.alerts, stopNote(s))}`;
   board.hidden = false;
   $('#sheet').dataset.panel = 'stop';
   board.querySelector('.stop-close').addEventListener('click', closeStop);
@@ -1145,6 +1156,7 @@ function buildRouteList() {
   if (!net) return;
   const q = $('#route-filter').value.trim().toLowerCase();
   const groups = [[], [], [], []];
+  const paused = new Map(net.pausedRoutes(nowChicago().date).map((p) => [p.route, p.next]));
   for (const r of net.routes) {
     if (!settings.allRoutes && !r.umn) continue;
     const text = `${r.label} ${r.name} ${r.desc}`.toLowerCase();
@@ -1158,7 +1170,7 @@ function buildRouteList() {
       <span class="swatch" style="background:${r.color}"></span>
       <button class="rinfo" type="button" data-index="${r.index}">
         <div class="rname">${R.routeBadge(r)} ${esc(R.routeTitle(r))}${alerts ? `<span class="ralert" title="Service alert">${R.ICONS.alert}</span>` : ''}</div>
-        <div class="rdesc">${esc(R.routeSubtitle(r))}</div>
+        <div class="rdesc">${paused.has(r.index) ? `<b class="off">Not running ${R.pausedUntil(net, paused.get(r.index))}</b>` : esc(R.routeSubtitle(r))}</div>
       </button></div>`;
   }).join('')}</div>` : '')).join('') || '<p class="muted" style="padding:16px">No routes match.</p>';
 }
@@ -1197,7 +1209,7 @@ function focusRoute(index) {
       <button class="btn small" type="button" data-unfocus>Done</button></div>
     <div class="muted" style="margin-top:4px">${esc(R.routeSubtitle(r))}</div>
     ${heads.length ? `<div style="margin-top:6px;font-size:13px">Toward: ${heads.map(esc).join(' · ')}</div>` : ''}
-    ${alerts}
+    ${campusNote(nowChicago().date, (x) => x === r)}${alerts}
     <div class="fine">Tap a stop on the map to see its next departures.</div>`;
   $$('.route-focus').forEach((el) => el.remove());
   $('#results').prepend(box);
@@ -1222,7 +1234,7 @@ function renderAbout() {
   const gen = new Date(net.meta.generated);
   $('#about').innerHTML = `
     <h3>About</h3>
-    <p>Plans trips on every Metro Transit bus and train, including the free U of M campus buses (120–125), using Metro Transit's official schedule plus live arrival predictions.</p>
+    <p>Plans trips on every Metro Transit bus and train, including the free U of M campus buses (120–126), using Metro Transit's official schedule plus live arrival predictions.</p>
     <p><b>Schedules:</b> ${f.start ? formatDay(f.start) : '?'} – ${f.end ? formatDay(f.end) : '?'} · updated ${gen.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}<br>
     ${net.routes.length} routes · ${net.nStops.toLocaleString()} stops</p>
     <h3>Tips</h3>
@@ -1254,7 +1266,10 @@ function sheetPx(s) {
   const full = Math.round(keyboardPx ? visualViewport.height - 8 : pagePx() - 56 - cssPx('--safe-t'));
   if (s === 'full') return full;
   const head = HANDLE_PX + sheetHeadPx();
-  if (s === 'peek') return Math.min(full, Math.round(head + 12 + cssPx('--safe-b')));
+  // before a trip is planned, the smallest panel still shows the campus bus notice
+  const note = !state.from || !state.to ? $('#results > .paused-note') : null;
+  const noteH = note?.offsetParent ? note.getBoundingClientRect().height + 8 : 0;
+  if (s === 'peek') return Math.min(full, Math.round(head + noteH + 12 + cssPx('--safe-b')));
   return Math.min(full, Math.round(Math.max(pagePx() * 0.54, head + 140)));
 }
 

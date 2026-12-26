@@ -17,10 +17,11 @@ Choose **Leave now** (uses live Metro Transit predictions), **Depart at**, or **
 
 ## Features
 
-- **All routes in and around campus**: the free U of M campus buses (120 East Bank Circulator, 121 Campus Connector, 122 University Ave Circulator, 123 4th St Circulator, 124 St. Paul Circulator, 125 Dinkytown Circulator), the METRO Green/Blue Lines and rapid bus lines, and every Metro Transit bus, so trips to downtown, the airport or Mall of America work too.
+- **All routes in and around campus**: the free U of M campus buses (120 East Bank Circulator, 121 Campus Connector, 122 University Ave Circulator, 123 4th St Circulator, 124 St. Paul Circulator, 125 Dinkytown Circulator, 126 Express Campus Connector), the METRO Green/Blue Lines and rapid bus lines, and every Metro Transit bus, so trips to downtown, the airport or Mall of America work too.
 - **Tap-to-plan map** with street names, labelled dorms and campus buildings (tap one to start or end there), draggable A/B pins, a "Use my location" button and area labels (East Bank, West Bank, Dinkytown, Stadium Village, St. Paul campus…). Switch between street and satellite maps in Settings.
 - **Several options**: the next few departures, marked *Fastest*, *Fewest transfers* or *Least walking*, plus a walk-the-whole-way option when that's quicker.
 - **Live data**: real-time arrival predictions, live bus and train positions on the map, and service alerts (detours, stop closures, trains replaced by buses).
+- **Break and holiday notices**: says which campus buses aren't running, and until when, worked out from the published schedule.
 - **Stop departure boards**: zoom in and tap any stop to see its next departures.
 - **Route explorer**: list, filter, show or hide routes and highlight one with its stops.
 - **Saved places** (dorm, classes, job) and shareable trip links.

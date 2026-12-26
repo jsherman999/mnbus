@@ -51,6 +51,31 @@ function boardName(route) {
   return 'bus';
 }
 
+const listOf = (a) => (a.length > 1 ? `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}` : a[0]);
+
+/** "until Tue, Jan 19" for an entry of net.pausedRoutes(). */
+export function pausedUntil(net, next) {
+  return next ? `until ${formatDay(next)}` : `through ${formatDay(net.meta.feed.end)} at least`;
+}
+
+/** Notice that campus routes are off for a break or holiday. `day` is "today" or "on Sat, Jan 2". */
+export function pausedNote(net, paused, day = 'today') {
+  if (!paused.length) return '';
+  const groups = new Map(); // return date -> route labels
+  for (const { route, next } of [...paused].sort((a, b) => (a.next || '9').localeCompare(b.next || '9'))) {
+    groups.set(next, [...(groups.get(next) || []), net.routes[route].label]);
+  }
+  const all = paused.length > 1 && paused.length === net.routes.filter((r) => r.umnRoute).length;
+  const [[next, labels], ...rest] = groups;
+  let text;
+  if (rest.length) {
+    text = `<b>${all ? `No campus buses ${esc(day)}` : "Some campus buses aren't running"}.</b> ${
+      [...groups].map(([n, l]) => `Off ${pausedUntil(net, n)}: ${esc(listOf(l))}.`).join(' ')}`;
+  } else if (all) text = `<b>No campus buses</b> ${pausedUntil(net, next)}.`;
+  else text = `<b>Campus ${labels.length > 1 ? 'buses' : 'bus'} ${esc(listOf(labels))}</b> ${labels.length > 1 ? "aren't" : "isn't"} running ${pausedUntil(net, next)}.`;
+  return `<div class="alert paused-note">${ICONS.alert}<span>${text}</span></div>`;
+}
+
 export function isRail(route) {
   return route.type === 0 || route.type === 1 || route.type === 2;
 }
@@ -210,7 +235,7 @@ function step(kind, time, body, cls = '', color = '') {
 }
 
 /** Popup / sheet content for a stop. */
-export function stopInfo(net, s, alerts) {
+export function stopInfo(net, s, alerts, note = '') {
   const routes = net.stopRoutes[s].map((r) => routeBadge(net.routes[r])).join(' ');
   const al = (alerts?.byStop.get(String(net.stopId[s])) || []).slice(0, 3)
     .map((a) => `<div class="alert">${ICONS.alert}<span>${esc(a.header)}</span></div>`).join('');
@@ -218,7 +243,7 @@ export function stopInfo(net, s, alerts) {
     <div class="si-name">${esc(net.stopName[s])}</div>
     <div class="stopno">Stop #${esc(net.stopId[s])}${net.stopDesc[s] ? ` · ${esc(net.stopDesc[s])}` : ''}</div>
     <div class="si-routes">${routes}</div>
-    ${al}
+    ${al}${note}
     <div class="si-actions">
       <button class="btn small" data-act="from" type="button">Start here</button>
       <button class="btn small primary" data-act="to" type="button">Go here</button>
