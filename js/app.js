@@ -9,7 +9,7 @@ import { PlaceSearch } from './search.js';
 import { settings, saveSettings, savedPlaces, saveSavedPlaces, recentPlaces, addRecent } from './storage.js';
 import * as R from './render.js';
 import {
-  nowChicago, formatClock, formatDay, toEpochMs, haversine, escapeHtml as esc, splitDate, dateStr, DAY,
+  nowChicago, formatClock, formatDay, fmtPt, parsePt, toEpochMs, haversine, escapeHtml as esc, splitDate, dateStr, DAY,
   formatDuration, formatDistance, serviceDayStart,
 } from './util.js';
 
@@ -628,6 +628,7 @@ async function plan({ quiet = false } = {}) {
   const isNow = state.mode === 'now';
   if (!quiet) {
     closeStop();
+    unfocusRoute();
     $('#results').innerHTML = '<div class="status-line"><span class="inline-spin"></span> Finding the best buses…</div>';
     renderFormState();
     setSheet(!isDesktop() && sheetState === 'peek' ? 'half' : sheetState);
@@ -695,7 +696,6 @@ function ctxForRender() {
 function refreshResults() {
   const box = $('#results'), scroller = $('#sheet-scroll');
   const top = scroller.scrollTop, trip = box.dataset.trip;
-  const routeFocus = $('.route-focus', box);
   const lists = $$('details', box).map((d) => d.open);
   const walks = $$('.walk-steps', box).filter((w) => !w.hidden).map((w) => [w.dataset.leg, w.innerHTML]);
   renderResults();
@@ -706,12 +706,13 @@ function refreshResults() {
       if (w) { w.hidden = false; w.innerHTML = html; }
     }
   }
-  if (routeFocus && state.focusRoute !== null) box.prepend(routeFocus);
   if (trip === box.dataset.trip) scroller.scrollTop = top;
 }
 
 function renderResults() {
+  const routeFocus = $('.route-focus', $('#results'));
   renderList();
+  if (routeFocus) $('#results').prepend(routeFocus); // it holds the only way to end the highlight
   renderFormState();
   if (!sheetDragging) setSheet(sheetState); // the panel header may have changed height
 }
@@ -800,6 +801,7 @@ function onResultsClick(ev) {
       state.selected = { i, it: state.result.itineraries[i] };
     }
     state.formOpen = false;
+    unfocusRoute();
     renderResults();
     drawSelection(true);
     $('#sheet-scroll').scrollTop = 0;
@@ -1213,12 +1215,16 @@ function focusRoute(index) {
     <div class="fine">Tap a stop on the map to see its next departures.</div>`;
   $$('.route-focus').forEach((el) => el.remove());
   $('#results').prepend(box);
-  box.querySelector('[data-unfocus]').addEventListener('click', () => {
-    state.focusRoute = null;
-    focusLayer.clearLayers();
-    box.remove();
-    drawRoutes();
-  });
+  box.querySelector('[data-unfocus]').addEventListener('click', unfocusRoute);
+}
+
+/** End the route highlight: its stops, its box and the dimming of other routes go together. */
+function unfocusRoute() {
+  if (state.focusRoute === null) return;
+  state.focusRoute = null;
+  focusLayer.clearLayers();
+  $$('.route-focus').forEach((el) => el.remove());
+  dimRoutes(!!state.selected);
 }
 
 function renderSavedList() {
@@ -1377,17 +1383,6 @@ function initKeyboard() {
 }
 
 // ---------------------------------------------------------------- URL hash
-
-function fmtPt(p) {
-  return `${p.lat.toFixed(5)},${p.lon.toFixed(5)},${encodeURIComponent(p.name || '')}`;
-}
-
-function parsePt(s) {
-  if (!s) return null;
-  const [lat, lon, ...rest] = s.split(',');
-  if (!Number.isFinite(+lat) || !Number.isFinite(+lon)) return null;
-  return { lat: +lat, lon: +lon, name: decodeURIComponent(rest.join(',')) || 'Point on map' };
-}
 
 function updateHash() {
   const parts = [];

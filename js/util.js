@@ -135,3 +135,18 @@ export function formatDistance(meters) {
 export function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
+
+// ------------------------------------------------------------- trip links
+
+/** "lat,lon,name" for a trip link. */
+export function fmtPt(p) {
+  return `${p.lat.toFixed(5)},${p.lon.toFixed(5)},${encodeURIComponent(p.name || '')}`;
+}
+
+/** Reads fmtPt() text back after URLSearchParams has already decoded it; decoding again would break names with a "%". */
+export function parsePt(s) {
+  if (!s) return null;
+  const [lat, lon, ...rest] = s.split(',');
+  if (!Number.isFinite(+lat) || !Number.isFinite(+lon)) return null;
+  return { lat: +lat, lon: +lon, name: rest.join(',') || 'Point on map' };
+}

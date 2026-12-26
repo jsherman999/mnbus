@@ -1,7 +1,7 @@
 // HTML builders for the planner UI. Pure functions returning strings.
 
 import {
-  escapeHtml as esc, formatClock, formatDuration, formatDistance, compass, bearing, formatDay, DAY,
+  escapeHtml as esc, formatClock, formatDuration, formatDistance, compass, bearing, formatDay, DAY, addDays, nowChicago,
 } from './util.js';
 
 export const ICONS = {
@@ -88,10 +88,13 @@ function relative(ms) {
   return `in ${h} hr${m % 60 ? ` ${m % 60} min` : ''}`;
 }
 
-export function dayLabel(it) {
+/** Day a trip leaves, when it isn't the day that was searched (which is shown above the list). */
+export function dayLabel(it, today = nowChicago().date) {
   const offset = Math.floor(it.depart / DAY);
-  if (offset <= 0) return '';
-  return offset === 1 ? 'Tomorrow' : formatDay(it.date, it.depart);
+  if (!offset) return '';
+  const date = addDays(it.date, offset);
+  if (date === today) return 'Today';
+  return date === addDays(today, 1) ? 'Tomorrow' : formatDay(date);
 }
 
 /** Summary card in the results list. */

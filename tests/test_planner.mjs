@@ -7,8 +7,8 @@ import assert from 'node:assert/strict';
 import { Network } from '../js/network.js';
 import { Planner } from '../js/planner.js';
 import { applyTripUpdates } from '../js/realtime.js';
-import { pausedNote } from '../js/render.js';
-import { formatClock, formatDuration, formatDistance, nowChicago, addDays, weekday, serviceDayStart } from '../js/util.js';
+import { pausedNote, dayLabel } from '../js/render.js';
+import { formatClock, formatDuration, formatDistance, nowChicago, addDays, weekday, serviceDayStart, fmtPt, parsePt } from '../js/util.js';
 
 const [mode = 'fixture', dir] = process.argv.slice(2);
 if (!dir) {
@@ -231,6 +231,25 @@ if (mode === 'fixture') {
     assert.ok(!n2.routeLinks(route, coffman, { lat: coffman.lat + 0.001, lon: coffman.lon }), 'close enough to walk');
     console.log('break-notice tests passed');
   }
+  // Trip links survive any place name, read back the way the app does
+  for (const name of ['Comstock Hall', '50% Off Books', '100%', '%20 & Co', 'A, B + C #4 = D?', 'Café %E9']) {
+    const hash = `from=${fmtPt({ lat: 44.97237, lon: -93.23685, name })}&to=${fmtPt(stPaul)}`;
+    assert.deepEqual(parsePt(new URLSearchParams(hash).get('from')), { lat: 44.97237, lon: -93.23685, name });
+  }
+  assert.equal(parsePt('nonsense'), null);
+
+  // "Tomorrow" means the day after today, whatever date was searched
+  {
+    const at = (date, h) => ({ date, depart: hm(h) });
+    assert.equal(dayLabel(at('20260928', 9), '20260928'), '');
+    assert.equal(dayLabel(at('20260928', 24.5), '20260928'), 'Tomorrow');
+    assert.equal(dayLabel(at('20261005', 24.5), '20260928'), 'Tue, Oct 6', 'future search running past midnight');
+    assert.equal(dayLabel(at('20261005', 9), '20260928'), '');
+    assert.equal(dayLabel(at('20260929', -0.5), '20260928'), 'Today', 'arrive just after midnight, leave tonight');
+    assert.equal(dayLabel(at('20260930', -0.5), '20260928'), 'Tomorrow');
+    assert.equal(dayLabel(at('20261005', -0.5), '20260928'), 'Sun, Oct 4');
+  }
+  console.log('trip link and day label tests passed');
   console.log('\nfixture tests passed');
 } else {
   // Smoke tests on the real feed: next weekday at 8:00 AM and a Saturday evening.
