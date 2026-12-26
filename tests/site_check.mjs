@@ -64,11 +64,22 @@ await page.goto(`${base}#from=44.97237,-93.23685,Comstock%20Hall&to=44.98170,-93
 await page.waitForSelector('#boot', { state: 'hidden', timeout: 30000 });
 await page.waitForSelector('.card.itin, .empty', { timeout: 30000 });
 await waitTiles();
-const status = await page.textContent('.status-line').catch(() => '');
-summary.checks.statusLine = status.trim();
+const readStatus = async () => (await page.textContent('.status-line').catch(() => '')).trim();
+let status = await readStatus();
+// Metro Transit's feed now and then 404s or stalls for a few seconds. The app shows
+// scheduled times and tries again, so it's only a problem if live times stay missing.
+let tries = 1;
+for (; !/live times/.test(status) && tries < 4; tries++) {
+  await page.waitForTimeout(5000);
+  await page.click('[data-act="refresh"]');
+  await page.waitForSelector('.card.itin, .empty', { timeout: 30000 });
+  status = await readStatus();
+}
+summary.checks.statusLine = status;
+summary.checks.liveTries = tries;
 summary.checks.options = await page.locator('.card.itin').count();
 if (!summary.checks.options) problem('no trip options for Comstock Hall -> Target Field');
-if (!/live times/.test(status)) problem(`live predictions not used: "${status.trim()}"`);
+if (!/live times/.test(status)) problem(`live predictions not used after ${tries} tries: "${status}"`);
 await shot('results');
 // How the real-time feed responds to browser requests (diagnoses CDN/cache quirks)
 summary.checks.realtimeFetch = await page.evaluate(async () => {
@@ -117,8 +128,9 @@ if (okTiles < 10 || badTiles > okTiles * 0.2) problem(`map tiles failing: ${JSON
 await page.evaluate(() => window.gopher.openStop(window.gopher.state.net.stopIndex.get('56042')));
 await page.waitForSelector('.deplist li, .deps .muted:not(:first-child)', { timeout: 15000 }).catch(() => {});
 await page.waitForTimeout(800);
-summary.checks.stopBoard = (await page.textContent('.deps').catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 200);
-if (!/Live from Metro Transit/.test(summary.checks.stopBoard)) problem('stop board is not using live NexTrip data');
+const board = (await page.textContent('.deps').catch(() => '')).replace(/\s+/g, ' ').trim();
+summary.checks.stopBoard = board.slice(0, 300);
+if (!/Live from Metro Transit/.test(board)) problem('stop board is not using live NexTrip data');
 await shot('stop-board');
 
 // 5. Search: campus place and a street address (Nominatim)
